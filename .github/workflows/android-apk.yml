@@ -1,5 +1,5 @@
 
-name: FABRIC INWARD PRO APK Build
+name: FABRIC INWARD PRO - Android APK
 
 on:
   workflow_dispatch:
@@ -7,41 +7,73 @@ on:
     branches:
       - main
 
+permissions:
+  contents: read
+
 jobs:
   build:
     name: Build Android APK
     runs-on: ubuntu-latest
 
     steps:
+      # 1. Download source code
       - name: Checkout Repository
         uses: actions/checkout@v4
 
+      # 2. Check project files
+      - name: Verify Source Files
+        run: |
+          echo "Checking app files..."
+          test -f index.html
+          test -f manifest.webmanifest
+          test -f sw.js
+          test -d icons
+          test -f icons/icon-192.png
+          test -f icons/icon-512.png
+          echo "All required files found."
+
+      # 3. Setup Node.js
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: 20
+          cache: npm
+          cache-dependency-path: package-lock.json
 
-      - name: Setup Java
+      # 4. Setup Java
+      - name: Setup Java JDK
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: 21
+          java-version: '21'
 
+      # 5. Setup Android SDK
       - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
+          accept-android-sdk-licenses: true
 
+      # 6. Prepare web application
       - name: Prepare Web App
         run: |
-          mkdir -p www
-          cp -r index.html sw.js manifest.webmanifest www/
-          cp -r icons www/
+          mkdir -p www/icons
+          cp index.html www/
+          cp manifest.webmanifest www/
+          cp sw.js www/
+          cp icons/icon-192.png www/icons/
+          cp icons/icon-512.png www/icons/
 
-      - name: Create Capacitor Project
+      # 7. Create Capacitor project
+      - name: Install Capacitor
         run: |
           npm init -y
           npm install @capacitor/core@7 @capacitor/android@7
-          npm install -D @capacitor/cli@7
+          npm install --save-dev @capacitor/cli@7
 
+      # 8. Configure Android app
+      - name: Configure Capacitor
+        run: |
           cat > capacitor.config.json <<'EOF'
           {
             "appId": "com.pvgr.fabricinward",
@@ -51,16 +83,27 @@ jobs:
           }
           EOF
 
+      # 9. Generate Android project
+      - name: Generate Android Project
+        run: |
           npx cap add android
           npx cap sync android
 
-      - name: Build APK
+      # 10. Build APK
+      - name: Build Debug APK
         run: |
           cd android
           chmod +x gradlew
-          ./gradlew assembleDebug
+          ./gradlew --no-daemon assembleDebug
 
-      - name: Upload APK
+      # 11. Verify APK
+      - name: Verify APK
+        run: |
+          test -f android/app/build/outputs/apk/debug/app-debug.apk
+          ls -lh android/app/build/outputs/apk/debug/app-debug.apk
+
+      # 12. Upload APK
+      - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: FABRIC-INWARD-PRO-APK
