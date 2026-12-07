@@ -1,5 +1,5 @@
 
-name: FABRIC INWARD PRO - APK Build
+name: FABRIC INWARD PRO - Android APK
 
 on:
   workflow_dispatch:
@@ -12,14 +12,14 @@ permissions:
 
 jobs:
   build:
-    name: Build APK With App Icon
+    name: Build APK with Native PDF Downloads
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Verify Files
+      - name: Verify Source Files
         run: |
           test -f index.html
           test -f manifest.webmanifest
@@ -46,32 +46,21 @@ jobs:
 
       - name: Prepare Web App
         run: |
-          mkdir -p www/icons
-          mkdir -p assets
+          mkdir -p www/icons www/vendor assets
+          cp index.html sw.js manifest.webmanifest www/
+          cp icons/icon-192.png icons/icon-512.png www/icons/
 
-          cp index.html www/
-          cp sw.js www/
-          cp manifest.webmanifest www/
-          cp icons/icon-192.png www/icons/
-          cp icons/icon-512.png www/icons/
-
-      - name: Install Capacitor And Icon Tools
+      - name: Install Capacitor, PDF and Icon Tools
         run: |
           npm init -y
           npm install @capacitor/core@7 @capacitor/android@7
-          npm install --save-dev @capacitor/cli@7
-          npm install --save-dev @capacitor/assets sharp
+          npm install --save-dev @capacitor/cli@7 @capacitor/assets sharp
+          npm install html2pdf.js
+          cp node_modules/html2pdf.js/dist/html2pdf.bundle.min.js www/vendor/
 
-      - name: Create High Resolution Icon Source
+      - name: Create Icon Source
         run: |
-          node -e "
-          require('sharp')('icons/icon-512.png')
-            .resize(1024,1024)
-            .png()
-            .toFile('assets/icon.png')
-            .then(()=>console.log('1024px icon created'))
-            .catch(e=>{console.error(e);process.exit(1)})
-          "
+          node -e "require('sharp')('icons/icon-512.png').resize(1024,1024).png().toFile('assets/icon.png').then(()=>console.log('Icon ready')).catch(e=>{console.error(e);process.exit(1)})"
 
       - name: Configure Capacitor
         run: |
@@ -85,8 +74,7 @@ jobs:
           EOF
 
       - name: Generate Android Project
-        run: |
-          npx cap add android
+        run: npx cap add android
 
       - name: Generate Native App Icons
         run: |
@@ -96,27 +84,90 @@ jobs:
             --splashBackgroundColor '#111111' \
             --splashBackgroundColorDark '#111111'
 
+      - name: Add Native Downloads Bridge
+        shell: bash
+        run: |
+          MAIN="android/app/src/main/java/com/pvgr/fabricinward/MainActivity.java"
+          mkdir -p "$(dirname "$MAIN")"
+          cat > "$MAIN" <<'JAVA'
+          package com.pvgr.fabricinward;
+
+          import android.content.ContentValues;
+          import android.net.Uri;
+          import android.os.Build;
+          import android.os.Bundle;
+          import android.os.Environment;
+          import android.provider.MediaStore;
+          import android.webkit.JavascriptInterface;
+          import android.widget.Toast;
+          import com.getcapacitor.BridgeActivity;
+          import java.io.File;
+          import java.io.FileOutputStream;
+          import java.io.OutputStream;
+          import java.util.Base64;
+
+          public class MainActivity extends BridgeActivity {
+            @Override
+            public void onCreate(Bundle savedInstanceState) {
+              super.onCreate(savedInstanceState);
+              getBridge().getWebView().addJavascriptInterface(new DownloadsBridge(), "AndroidDownloads");
+            }
+
+            public class DownloadsBridge {
+              @JavascriptInterface
+              public String saveBase64(String fileName, String mimeType, String base64) {
+                Uri savedUri = null;
+                try {
+                  byte[] bytes = Base64.getDecoder().decode(base64);
+                  String safeName = fileName.replaceAll("[^a-zA-Z0-9._-]", "_");
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    ContentValues values = new ContentValues();
+                    values.put(MediaStore.Downloads.DISPLAY_NAME, safeName);
+                    values.put(MediaStore.Downloads.MIME_TYPE, mimeType);
+                    values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+                    values.put(MediaStore.Downloads.IS_PENDING, 1);
+                    Uri collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
+                    savedUri = getContentResolver().insert(collection, values);
+                    if (savedUri == null) return "ERROR";
+                    try (OutputStream out = getContentResolver().openOutputStream(savedUri)) {
+                      if (out == null) throw new Exception("Cannot open Downloads output stream");
+                      out.write(bytes);
+                    }
+                    values.clear();
+                    values.put(MediaStore.Downloads.IS_PENDING, 0);
+                    getContentResolver().update(savedUri, values, null, null);
+                  } else {
+                    File dir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
+                    if (dir == null) return "ERROR";
+                    if (!dir.exists()) dir.mkdirs();
+                    File file = new File(dir, safeName);
+                    try (FileOutputStream out = new FileOutputStream(file)) { out.write(bytes); }
+                  }
+                  runOnUiThread(() -> Toast.makeText(MainActivity.this, "File saved to Downloads", Toast.LENGTH_LONG).show());
+                  return "OK";
+                } catch (Exception e) {
+                  if (savedUri != null) getContentResolver().delete(savedUri, null, null);
+                  android.util.Log.e("FabricInward", "File download failed", e);
+                  return "ERROR";
+                }
+              }
+            }
+          }
+          JAVA
+
       - name: Sync Android Project
-        run: |
-          npx cap sync android
+        run: npx cap sync android
 
-      - name: Verify Native Icons
-        run: |
-          find android/app/src/main/res -type f \
-            | grep -E 'mipmap.*(ic_launcher|launcher)' || true
-
-      - name: Build APK
+      - name: Build Debug APK
         run: |
           cd android
           chmod +x gradlew
           ./gradlew --no-daemon assembleDebug
 
       - name: Verify APK
-        run: |
-          test -f android/app/build/outputs/apk/debug/app-debug.apk
-          ls -lh android/app/build/outputs/apk/debug/app-debug.apk
+        run: test -f android/app/build/outputs/apk/debug/app-debug.apk
 
-      - name: Upload APK
+      - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: FABRIC-INWARD-PRO-APK
