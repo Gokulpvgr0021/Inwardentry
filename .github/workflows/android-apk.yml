@@ -1,5 +1,5 @@
 
-name: FABRIC INWARD PRO - Android APK
+name: FABRIC INWARD PRO - APK Build
 
 on:
   workflow_dispatch:
@@ -12,28 +12,27 @@ permissions:
 
 jobs:
   build:
-    name: Build Android APK
+    name: Build APK With App Icon
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Verify Source Files
+      - name: Verify Files
         run: |
           test -f index.html
           test -f manifest.webmanifest
           test -f sw.js
           test -f icons/icon-192.png
           test -f icons/icon-512.png
-          echo "Source files verified!"
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: '20'
 
-      - name: Setup Java JDK
+      - name: Setup Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -48,17 +47,31 @@ jobs:
       - name: Prepare Web App
         run: |
           mkdir -p www/icons
+          mkdir -p assets
+
           cp index.html www/
-          cp manifest.webmanifest www/
           cp sw.js www/
+          cp manifest.webmanifest www/
           cp icons/icon-192.png www/icons/
           cp icons/icon-512.png www/icons/
 
-      - name: Install Capacitor
+      - name: Install Capacitor And Icon Tools
         run: |
           npm init -y
           npm install @capacitor/core@7 @capacitor/android@7
           npm install --save-dev @capacitor/cli@7
+          npm install --save-dev @capacitor/assets sharp
+
+      - name: Create High Resolution Icon Source
+        run: |
+          node -e "
+          require('sharp')('icons/icon-512.png')
+            .resize(1024,1024)
+            .png()
+            .toFile('assets/icon.png')
+            .then(()=>console.log('1024px icon created'))
+            .catch(e=>{console.error(e);process.exit(1)})
+          "
 
       - name: Configure Capacitor
         run: |
@@ -74,9 +87,25 @@ jobs:
       - name: Generate Android Project
         run: |
           npx cap add android
+
+      - name: Generate Native App Icons
+        run: |
+          npx capacitor-assets generate --android \
+            --iconBackgroundColor '#111111' \
+            --iconBackgroundColorDark '#111111' \
+            --splashBackgroundColor '#111111' \
+            --splashBackgroundColorDark '#111111'
+
+      - name: Sync Android Project
+        run: |
           npx cap sync android
 
-      - name: Build Debug APK
+      - name: Verify Native Icons
+        run: |
+          find android/app/src/main/res -type f \
+            | grep -E 'mipmap.*(ic_launcher|launcher)' || true
+
+      - name: Build APK
         run: |
           cd android
           chmod +x gradlew
@@ -87,7 +116,7 @@ jobs:
           test -f android/app/build/outputs/apk/debug/app-debug.apk
           ls -lh android/app/build/outputs/apk/debug/app-debug.apk
 
-      - name: Upload APK Artifact
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: FABRIC-INWARD-PRO-APK
